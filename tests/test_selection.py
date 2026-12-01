@@ -59,14 +59,16 @@ def test_waking_day_can_cross_midnight():
 
 
 def test_rediscovered_block_is_not_given_a_second_chance():
-    selector = PromptSelector(SelectionPolicy(max_per_day=2, min_gap=0), UTC)
-    first = block(9)
-    assert selector.admit(first)
-    # The next poll yields the same block again (it is unposted until answered).
+    # Only the min-gap rejection can change between polls: once a later block is
+    # admitted, an earlier rejected one may clear the gap to it. The memo must hold.
+    selector = PromptSelector(SelectionPolicy(max_per_day=24, min_gap=45 * 60, stratify=False), UTC)
+    assert selector.admit(block(9))
+    assert not selector.admit(block(9.5))  # 30 min after 09:00
+    assert selector.admit(block(10.5))
+    # The next poll yields both blocks again (they stay unposted until answered).
+    # 09:30 is now 60 min from the last check-in, so only the memo rejects it.
+    assert not selector.admit(block(9.5))
     assert not selector.admit(block(9))
-    rejected = block(22)
-    assert not selector.admit(rejected)
-    assert not selector.admit(block(22))
 
 
 def test_local_timezone_drives_quiet_hours():

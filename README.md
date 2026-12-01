@@ -56,6 +56,10 @@ and the data skews toward fresher hours. Instead the waking day is split into N
 equal slots, and the first qualifying block in each slot gets the check-in
 (time-stratified sampling, the usual practice in experience-sampling studies).
 `--no-stratify` restores first-N, for comparison only.
+Slots cover the whole waking day, so if you are only active for part of it you
+get fewer than N: with `0-0` and N=6 each slot is 4 hours, and a 9-18 workday
+touches only three of them. Narrow `--quiet-hours` to your active hours, or use
+`--no-stratify`, if you want the full N.
 
 A block that was skipped stays skipped when a later poll finds it again. The
 counters live in memory, so a restart starts a fresh day's budget.
