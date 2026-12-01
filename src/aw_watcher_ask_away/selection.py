@@ -21,6 +21,10 @@ from aw_core import Event
 
 from aw_watcher_ask_away.core import logger
 
+# A block can only be rediscovered while it starts inside the polling history
+# (24 h) and closed within --depth. Reported blocks never overlap and last at
+# least BlockTriggers.minimum (15 min), so at most 96 are eligible at once; this
+# bound evicts only decisions whose block can no longer come back.
 _REMEMBERED_DECISIONS = 512
 
 
