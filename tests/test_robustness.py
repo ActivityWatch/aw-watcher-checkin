@@ -79,6 +79,46 @@ def test_unexpected_insert_error_does_not_block_later_answers():
     assert not s.state.has_event(bad)
 
 
+def _http_error(status: int) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(f"{status} error", response=response)
+
+
+def test_rejected_event_is_dropped_so_later_answers_land():
+    c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
+    s = AWAskAwayClient(c)
+    list(s.get_new_afk_events_to_note(600, 300))
+    now = core.get_utc_now()
+    bad = ev(now - dt.timedelta(seconds=5000), 500, "afk")
+    good = ev(now - dt.timedelta(seconds=9000), 500, "afk")
+    s.state.queue_event(bad, "bad")
+    s.state.queue_event(good, "good")
+
+    def insert(_bucket: str, event: aw_core.Event) -> None:
+        if event is bad:
+            raise _http_error(400)
+
+    # aw_client raises HTTPError (a RequestException subclass) on raise_for_status,
+    # so a 4xx rejection must not be mistaken for a transport failure and retried
+    # forever at the head of the queue.
+    c.insert_event.side_effect = insert
+    s.flush_pending()
+    assert s.state.pending_events == []
+    assert [call.args[1] for call in c.insert_event.call_args_list] == [bad, good]
+    assert not s.state.has_event(bad)
+
+
+def test_server_error_keeps_the_answer_queued():
+    c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
+    s = AWAskAwayClient(c)
+    [gap] = list(s.get_new_afk_events_to_note(600, 300))
+    c.insert_event.side_effect = _http_error(500)
+    assert s.post_event(gap, "lunch") is False
+    # A 5xx is transient: the answer stays queued for the next poll.
+    assert len(s.state.pending_events) == 1
+
+
 def test_queued_answer_is_stored_after_the_gap_ages_out():
     c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
     s = AWAskAwayClient(c)

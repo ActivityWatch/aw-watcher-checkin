@@ -11,7 +11,7 @@ from typing import Any
 import aw_core
 import aw_transform
 from aw_client.client import ActivityWatchClient
-from requests.exceptions import RequestException
+from requests.exceptions import HTTPError, RequestException
 
 WATCHER_NAME = "aw-watcher-ask-away"
 LOCAL_TIMEZONE = datetime.datetime.now().astimezone().tzinfo
@@ -109,11 +109,24 @@ class AWAskAwayClient:
         server is down, so every event would fail the same way. Any other
         failure is permanent for that event (for example an event that cannot
         be serialized), so it is dropped instead of blocking every answer
-        queued behind it.
+        queued behind it. A 4xx response is also permanent: the server
+        understood the request and rejected it, so retrying cannot help.
         """
         for event in list(self.state.pending_events):
             try:
                 self.client.insert_event(self.bucket_id, event)
+            except HTTPError as exc:
+                status = exc.response.status_code if exc.response is not None else None
+                if status is not None and 400 <= status < 500:
+                    # Permanent rejection (malformed or invalid event). Dropping
+                    # it lets the answers behind it land; the gap is not marked
+                    # seen, so it can be asked about again.
+                    logger.exception("Dropping an event the server rejected.")
+                    self.state.pending_events.remove(event)
+                    continue
+                # A 5xx is transient: keep it queued and retry next poll.
+                logger.exception("Failed to save the event; will retry on the next poll.")
+                return
             except RequestException:
                 # The server is unreachable. Any failure here must not kill the
                 # watcher: an uncaught error reaches main(), which exits and
