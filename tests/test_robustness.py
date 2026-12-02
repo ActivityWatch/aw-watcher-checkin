@@ -109,6 +109,25 @@ def test_rejected_event_is_dropped_so_later_answers_land():
     assert not s.state.has_event(bad)
 
 
+def test_missing_bucket_is_recreated_and_the_answer_kept():
+    c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
+    s = AWAskAwayClient(c)
+    [gap] = list(s.get_new_afk_events_to_note(600, 300))
+    c.create_bucket.reset_mock()
+    c.insert_event.side_effect = _http_error(404)
+    assert s.post_event(gap, "lunch") is False
+    # A 404 means the bucket is gone, not that the event is bad. The answer
+    # stays queued and the bucket is recreated, so the next poll can save it
+    # instead of dropping every answer behind it.
+    assert len(s.state.pending_events) == 1
+    c.create_bucket.assert_called_with(s.bucket_id, event_type="afktask")
+
+    c.insert_event.side_effect = None
+    s.flush_pending()
+    assert s.state.pending_events == []
+    assert s.state.recent_events[-1].data[core.DATA_KEY] == "lunch"
+
+
 def test_server_error_keeps_the_answer_queued():
     c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
     s = AWAskAwayClient(c)

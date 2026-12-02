@@ -5,6 +5,7 @@ from collections import deque
 from collections.abc import Iterable
 from copy import deepcopy
 from functools import cached_property
+from http import HTTPStatus
 from itertools import pairwise
 from typing import Any
 
@@ -99,6 +100,18 @@ class AWAskAwayClient:
         self.flush_pending()
         return not any(e is event for e in self.state.pending_events)
 
+    def _ensure_bucket(self) -> None:
+        """Recreate the event bucket after the server lost it.
+
+        `create_bucket` is idempotent (aw-server PUTs the bucket), so calling it
+        when the bucket already exists is harmless. A transport failure here is
+        logged and retried on the next poll; it must never kill the watcher.
+        """
+        try:
+            self.client.create_bucket(self.bucket_id, event_type="afktask")
+        except RequestException:
+            logger.exception("Failed to recreate the event bucket; will retry on the next poll.")
+
     def flush_pending(self) -> None:
         """Store answers queued while aw-server was unreachable.
 
@@ -110,13 +123,23 @@ class AWAskAwayClient:
         failure is permanent for that event (for example an event that cannot
         be serialized), so it is dropped instead of blocking every answer
         queued behind it. A 4xx response is also permanent: the server
-        understood the request and rejected it, so retrying cannot help.
+        understood the request and rejected it, so retrying cannot help. A 404
+        is the exception: it means the bucket is gone, not that the event is
+        bad, so the bucket is recreated and the answer kept.
         """
         for event in list(self.state.pending_events):
             try:
                 self.client.insert_event(self.bucket_id, event)
             except HTTPError as exc:
                 status = exc.response.status_code if exc.response is not None else None
+                if status == HTTPStatus.NOT_FOUND:
+                    # The bucket is gone (deleted in the web UI, or a fresh
+                    # server database). Dropping the event would discard every
+                    # answer queued behind it and re-prompt for the same gap
+                    # forever. Recreate the bucket and retry on the next poll.
+                    logger.exception("The event bucket is missing; recreating it.")
+                    self._ensure_bucket()
+                    return
                 if status is not None and 400 <= status < 500:
                     # Permanent rejection (malformed or invalid event). Dropping
                     # it lets the answers behind it land; the gap is not marked
