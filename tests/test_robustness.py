@@ -109,6 +109,23 @@ def test_rejected_event_is_dropped_so_later_answers_land():
     assert not s.state.has_event(bad)
 
 
+def test_auth_failure_keeps_every_queued_answer():
+    c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
+    s = AWAskAwayClient(c)
+    list(s.get_new_afk_events_to_note(600, 300))
+    now = core.get_utc_now()
+    first = ev(now - dt.timedelta(seconds=5000), 500, "afk")
+    second = ev(now - dt.timedelta(seconds=9000), 500, "afk")
+    s.state.queue_event(first, "first")
+    s.state.queue_event(second, "second")
+    # A 401 is not a verdict on the event: every queued answer would fail the
+    # same way, so none of them may be discarded.
+    c.insert_event.side_effect = _http_error(401)
+    s.flush_pending()
+    assert s.state.pending_events == [first, second]
+    assert c.insert_event.call_count == 1
+
+
 def test_post_event_returns_false_when_the_answer_is_permanently_dropped():
     c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
     s = AWAskAwayClient(c)

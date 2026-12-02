@@ -19,6 +19,16 @@ LOCAL_TIMEZONE = datetime.datetime.now().astimezone().tzinfo
 DATA_KEY = "message"
 """What field in the event data to store the user's message in."""
 
+_SERVER_WIDE_CLIENT_ERRORS = frozenset(
+    {
+        HTTPStatus.UNAUTHORIZED,
+        HTTPStatus.FORBIDDEN,
+        HTTPStatus.REQUEST_TIMEOUT,
+        HTTPStatus.TOO_MANY_REQUESTS,
+    }
+)
+"""4xx responses that say nothing about the event itself, only about the server or the credentials."""
+
 
 class AWWatcherAskAwayError(Exception):
     pass
@@ -125,9 +135,11 @@ class AWAskAwayClient:
         failure is permanent for that event (for example an event that cannot
         be serialized), so it is dropped instead of blocking every answer
         queued behind it. A 4xx response is also permanent: the server
-        understood the request and rejected it, so retrying cannot help. A 404
-        is the exception: it means the bucket is gone, not that the event is
-        bad, so the bucket is recreated and the answer kept.
+        understood the request and rejected it, so retrying cannot help. Two
+        classes are exceptions: a 404 means the bucket is gone, not that the
+        event is bad, so the bucket is recreated and the answer kept; an auth
+        or rate-limit 4xx is server-wide, so it stops the pass and keeps every
+        queued answer instead of discarding them one by one.
 
         Returns the events that were permanently dropped, so a caller can tell
         a saved answer from a discarded one.
@@ -145,6 +157,13 @@ class AWAskAwayClient:
                     # forever. Recreate the bucket and retry on the next poll.
                     logger.exception("The event bucket is missing; recreating it.")
                     self._ensure_bucket()
+                    return dropped
+                if status in _SERVER_WIDE_CLIENT_ERRORS:
+                    # Auth and rate-limit failures are not per-event: every
+                    # queued answer fails the same way. Dropping them one by
+                    # one would discard answers the user typed for no reason,
+                    # so stop the pass and retry on the next poll.
+                    logger.exception("Server refused the request; will retry on the next poll.")
                     return dropped
                 if status is not None and 400 <= status < 500:
                     # Permanent rejection (malformed or invalid event). Dropping
