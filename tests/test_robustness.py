@@ -75,8 +75,9 @@ def test_unexpected_insert_error_does_not_block_later_answers():
     assert s.state.pending_events == []
     assert [call.args[1] for call in c.insert_event.call_args_list] == [bad, good]
 
-    # The dropped gap is not marked seen, so it can be asked about again.
-    assert not s.state.has_event(bad)
+    # The dropped gap is marked failed, so the same gap is not re-prompted
+    # forever by a server that will keep rejecting it.
+    assert s.state.has_event(bad)
 
 
 def _http_error(status: int) -> requests.HTTPError:
@@ -106,7 +107,18 @@ def test_rejected_event_is_dropped_so_later_answers_land():
     s.flush_pending()
     assert s.state.pending_events == []
     assert [call.args[1] for call in c.insert_event.call_args_list] == [bad, good]
-    assert not s.state.has_event(bad)
+    assert s.state.has_event(bad)
+
+
+def test_permanently_rejected_gap_is_not_asked_about_again():
+    c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
+    s = AWAskAwayClient(c)
+    [gap] = list(s.get_new_afk_events_to_note(600, 300))
+    c.insert_event.side_effect = _http_error(400)
+    assert s.post_event(gap, "lunch") is False
+    # The server will reject this gap no matter what the user answers, so
+    # re-prompting only loops. The next poll must not yield it again.
+    assert list(s.get_new_afk_events_to_note(600, 300)) == []
 
 
 def test_auth_failure_keeps_every_queued_answer():

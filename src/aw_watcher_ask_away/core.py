@@ -27,7 +27,12 @@ _SERVER_WIDE_CLIENT_ERRORS = frozenset(
         HTTPStatus.TOO_MANY_REQUESTS,
     }
 )
-"""4xx responses that say nothing about the event itself, only about the server or the credentials."""
+"""4xx responses that say nothing about the event itself, only about the server or the credentials.
+
+A 408 is per-request rather than per-event, but it is still not a verdict on the
+event: retrying on the next poll is right and discarding the answer is not. It
+is grouped here because the handling is the same (keep the queue, stop the pass).
+"""
 
 
 class AWWatcherAskAwayError(Exception):
@@ -167,10 +172,13 @@ class AWAskAwayClient:
                     return dropped
                 if status is not None and 400 <= status < 500:
                     # Permanent rejection (malformed or invalid event). Dropping
-                    # it lets the answers behind it land; the gap is not marked
-                    # seen, so it can be asked about again.
+                    # it lets the answers behind it land. The gap is recorded as
+                    # failed so it is not asked about again: re-prompting cannot
+                    # fix a permanently rejected event, and the re-prompted gap
+                    # is yielded first, so the loop would wedge every later gap.
                     logger.exception("Dropping an event the server rejected.")
                     self.state.pending_events.remove(event)
+                    self.state.failed_events.append(event)
                     dropped.append(event)
                     continue
                 # A 5xx is transient: keep it queued and retry next poll.
@@ -184,10 +192,11 @@ class AWAskAwayClient:
                 return dropped
             except Exception:
                 # Permanent per-event failure. Dropping it lets the answers
-                # behind it land, and because it never enters recent_events the
-                # gap can be asked about again instead of being silently lost.
+                # behind it land; recording it as failed keeps the same gap from
+                # being re-prompted forever (see the 4xx branch above).
                 logger.exception("Dropping an event that can never be saved.")
                 self.state.pending_events.remove(event)
+                self.state.failed_events.append(event)
                 dropped.append(event)
                 continue
             self.state.pending_events.remove(event)
@@ -230,6 +239,13 @@ class AWAskAwayState:
         Retried by `AWAskAwayClient.flush_pending` so an outage does not lose
         them, and checked by `has_event` so the same gap is not asked twice."""
 
+        self.failed_events: deque[aw_core.Event] = deque(maxlen=10)
+        """Answers the server permanently rejected.
+
+        Checked by `has_event` so a gap that can never be saved is not asked
+        about again: a re-prompt cannot fix a malformed event, and the
+        re-prompted gap is yielded first, wedging every later gap behind it."""
+
     def has_event(self, new: aw_core.Event, overlap_thresh: float = 0.95) -> bool:
         """Check whether we have already posted an event that overlaps with the new event.
 
@@ -246,7 +262,7 @@ class AWAskAwayState:
         This duplication + offset combination was causing us to double ask the user for input.
         Using overlaps with a percentage is more robust against this kind of thing.
         """  # noqa: E501
-        for recent in [*self.pending_events, *self.recent_events]:
+        for recent in [*self.pending_events, *self.failed_events, *self.recent_events]:
             overlap_start = max(recent.timestamp, new.timestamp)
             overlap_end = min(recent.timestamp + recent.duration, new.timestamp + new.duration)
             overlap = overlap_end - overlap_start
