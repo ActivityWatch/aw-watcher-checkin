@@ -7,6 +7,7 @@ import sys
 from unittest import mock
 
 import aw_core
+import pytest
 import requests
 
 from aw_watcher_ask_away import core
@@ -52,17 +53,30 @@ def test_failed_insert_keeps_the_answer_queued():
     assert len(s.state.pending_events) == 1
 
 
-def test_unexpected_insert_error_keeps_the_answer_queued():
+def test_unexpected_insert_error_does_not_block_later_answers():
     c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
     s = AWAskAwayClient(c)
-    [gap] = list(s.get_new_afk_events_to_note(600, 300))
+    list(s.get_new_afk_events_to_note(600, 300))
+    now = core.get_utc_now()
+    bad = ev(now - dt.timedelta(seconds=5000), 500, "afk")
+    good = ev(now - dt.timedelta(seconds=9000), 500, "afk")
+    s.state.queue_event(bad, "bad")
+    s.state.queue_event(good, "good")
+
+    def insert(_bucket: str, event: aw_core.Event) -> None:
+        if event is bad:
+            msg = "cannot serialize"
+            raise ValueError(msg)
+
     # A non-RequestException (serialization bug, malformed event) must not
-    # escape and kill the watcher, which would drop every queued answer.
-    c.insert_event.side_effect = ValueError("cannot serialize")
-    assert s.post_event(gap, "lunch") is False
-    assert len(s.state.pending_events) == 1
-    assert list(s.get_new_afk_events_to_note(600, 300)) == []
-    assert len(s.state.pending_events) == 1
+    # escape and kill the watcher, and must not wedge the queue behind it.
+    c.insert_event.side_effect = insert
+    s.flush_pending()
+    assert s.state.pending_events == []
+    assert [call.args[1] for call in c.insert_event.call_args_list] == [bad, good]
+
+    # The dropped gap is not marked seen, so it can be asked about again.
+    assert not s.state.has_event(bad)
 
 
 def test_queued_answer_is_stored_after_the_gap_ages_out():
@@ -112,6 +126,24 @@ def test_own_host_afk_bucket_preferred_over_others():
 
 def test_prompt_text_long_absence_and_dst():
     # Run in a subprocess so TZ applies from interpreter start, like a long-running watcher.
+    tz = "America/New_York"
+    probe = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-c",
+            "import datetime as d;"
+            "print(int(d.datetime(2026,1,15,12,tzinfo=d.UTC).astimezone().utcoffset().total_seconds() // 3600),"
+            "int(d.datetime(2026,7,15,12,tzinfo=d.UTC).astimezone().utcoffset().total_seconds() // 3600))",
+        ],
+        env={**os.environ, "TZ": tz},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.stdout.split() != ["-5", "-4"]:
+        # Windows' CRT and slim images without a zoneinfo database ignore Olson
+        # names in TZ, so the expected local times would not hold there.
+        pytest.skip(f"host does not resolve TZ={tz} through the zoneinfo database")
     code = (
         "import datetime as d, aw_core\n"
         "from aw_watcher_ask_away.core import prompt_text\n"
@@ -121,7 +153,7 @@ def test_prompt_text_long_absence_and_dst():
     )
     out = subprocess.run(  # noqa: S603
         [sys.executable, "-c", code],
-        env={**os.environ, "TZ": "America/New_York"},
+        env={**os.environ, "TZ": tz},
         capture_output=True,
         text=True,
         check=True,

@@ -104,16 +104,29 @@ class AWAskAwayClient:
 
         Called on every poll so a queued answer lands as soon as the server
         returns, even if its gap has aged out of the prompt window.
+
+        A transport failure keeps the answer queued and stops the pass: the
+        server is down, so every event would fail the same way. Any other
+        failure is permanent for that event (for example an event that cannot
+        be serialized), so it is dropped instead of blocking every answer
+        queued behind it.
         """
         for event in list(self.state.pending_events):
             try:
                 self.client.insert_event(self.bucket_id, event)
-            except Exception:
-                # Any failure here must not kill the watcher: an uncaught error
-                # reaches main(), which exits and drops every queued answer.
-                # Keep the answer queued and retry on the next poll instead.
+            except RequestException:
+                # The server is unreachable. Any failure here must not kill the
+                # watcher: an uncaught error reaches main(), which exits and
+                # drops every queued answer. Keep it queued and retry next poll.
                 logger.exception("Failed to save the event; will retry on the next poll.")
                 return
+            except Exception:
+                # Permanent per-event failure. Dropping it lets the answers
+                # behind it land, and because it never enters recent_events the
+                # gap can be asked about again instead of being silently lost.
+                logger.exception("Dropping an event that can never be saved.")
+                self.state.pending_events.remove(event)
+                continue
             self.state.pending_events.remove(event)
             self.state.recent_events.append(event)
 
