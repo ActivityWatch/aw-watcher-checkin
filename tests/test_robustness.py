@@ -52,6 +52,19 @@ def test_failed_insert_keeps_the_answer_queued():
     assert len(s.state.pending_events) == 1
 
 
+def test_unexpected_insert_error_keeps_the_answer_queued():
+    c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
+    s = AWAskAwayClient(c)
+    [gap] = list(s.get_new_afk_events_to_note(600, 300))
+    # A non-RequestException (serialization bug, malformed event) must not
+    # escape and kill the watcher, which would drop every queued answer.
+    c.insert_event.side_effect = ValueError("cannot serialize")
+    assert s.post_event(gap, "lunch") is False
+    assert len(s.state.pending_events) == 1
+    assert list(s.get_new_afk_events_to_note(600, 300)) == []
+    assert len(s.state.pending_events) == 1
+
+
 def test_queued_answer_is_stored_after_the_gap_ages_out():
     c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
     s = AWAskAwayClient(c)

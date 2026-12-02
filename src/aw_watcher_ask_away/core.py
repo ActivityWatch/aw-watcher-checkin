@@ -108,7 +108,10 @@ class AWAskAwayClient:
         for event in list(self.state.pending_events):
             try:
                 self.client.insert_event(self.bucket_id, event)
-            except RequestException:
+            except Exception:
+                # Any failure here must not kill the watcher: an uncaught error
+                # reaches main(), which exits and drops every queued answer.
+                # Keep the answer queued and retry on the next poll instead.
                 logger.exception("Failed to save the event; will retry on the next poll.")
                 return
             self.state.pending_events.remove(event)
