@@ -93,12 +93,14 @@ class AWAskAwayClient:
         """Store the answer on the server, retrying later if the insert fails.
 
         A failed insert means aw-server is unreachable, so the answer is queued
-        and retried by `flush_pending` instead of being dropped. Returns False
-        while the answer is still unsaved.
+        and retried by `flush_pending` instead of being dropped. Returns True
+        only once the answer has reached aw-server: False while it is still
+        queued, and False if the server permanently rejected it (the answer is
+        unsaved then, even though it is no longer retried).
         """
         self.state.queue_event(event, message)
-        self.flush_pending()
-        return not any(e is event for e in self.state.pending_events)
+        dropped = self.flush_pending()
+        return not any(e is event for e in self.state.pending_events) and not any(e is event for e in dropped)
 
     def _ensure_bucket(self) -> None:
         """Recreate the event bucket after the server lost it.
@@ -112,7 +114,7 @@ class AWAskAwayClient:
         except RequestException:
             logger.exception("Failed to recreate the event bucket; will retry on the next poll.")
 
-    def flush_pending(self) -> None:
+    def flush_pending(self) -> list[aw_core.Event]:
         """Store answers queued while aw-server was unreachable.
 
         Called on every poll so a queued answer lands as soon as the server
@@ -126,7 +128,11 @@ class AWAskAwayClient:
         understood the request and rejected it, so retrying cannot help. A 404
         is the exception: it means the bucket is gone, not that the event is
         bad, so the bucket is recreated and the answer kept.
+
+        Returns the events that were permanently dropped, so a caller can tell
+        a saved answer from a discarded one.
         """
+        dropped: list[aw_core.Event] = []
         for event in list(self.state.pending_events):
             try:
                 self.client.insert_event(self.bucket_id, event)
@@ -139,32 +145,35 @@ class AWAskAwayClient:
                     # forever. Recreate the bucket and retry on the next poll.
                     logger.exception("The event bucket is missing; recreating it.")
                     self._ensure_bucket()
-                    return
+                    return dropped
                 if status is not None and 400 <= status < 500:
                     # Permanent rejection (malformed or invalid event). Dropping
                     # it lets the answers behind it land; the gap is not marked
                     # seen, so it can be asked about again.
                     logger.exception("Dropping an event the server rejected.")
                     self.state.pending_events.remove(event)
+                    dropped.append(event)
                     continue
                 # A 5xx is transient: keep it queued and retry next poll.
                 logger.exception("Failed to save the event; will retry on the next poll.")
-                return
+                return dropped
             except RequestException:
                 # The server is unreachable. Any failure here must not kill the
                 # watcher: an uncaught error reaches main(), which exits and
                 # drops every queued answer. Keep it queued and retry next poll.
                 logger.exception("Failed to save the event; will retry on the next poll.")
-                return
+                return dropped
             except Exception:
                 # Permanent per-event failure. Dropping it lets the answers
                 # behind it land, and because it never enters recent_events the
                 # gap can be asked about again instead of being silently lost.
                 logger.exception("Dropping an event that can never be saved.")
                 self.state.pending_events.remove(event)
+                dropped.append(event)
                 continue
             self.state.pending_events.remove(event)
             self.state.recent_events.append(event)
+        return dropped
 
     def get_new_afk_events_to_note(self, seconds: float, durration_thresh: float):
         """Check whether we recently finished a large AFK event.

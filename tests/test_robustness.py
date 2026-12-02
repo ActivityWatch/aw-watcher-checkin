@@ -109,6 +109,17 @@ def test_rejected_event_is_dropped_so_later_answers_land():
     assert not s.state.has_event(bad)
 
 
+def test_post_event_returns_false_when_the_answer_is_permanently_dropped():
+    c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
+    s = AWAskAwayClient(c)
+    [gap] = list(s.get_new_afk_events_to_note(600, 300))
+    c.insert_event.side_effect = _http_error(400)
+    # A permanent rejection discards the answer, so it never reached aw-server
+    # and post_event must not report success for it.
+    assert s.post_event(gap, "lunch") is False
+    assert s.state.pending_events == []
+
+
 def test_missing_bucket_is_recreated_and_the_answer_kept():
     c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
     s = AWAskAwayClient(c)
