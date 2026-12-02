@@ -41,14 +41,31 @@ def test_server_restart_is_logged_not_raised():
     assert list(s.get_new_afk_events_to_note(600, 300)) == []
 
 
-def test_failed_insert_is_not_marked_seen():
+def test_failed_insert_keeps_the_answer_queued():
     c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
     s = AWAskAwayClient(c)
     [gap] = list(s.get_new_afk_events_to_note(600, 300))
     c.insert_event.side_effect = requests.ConnectionError("down")
     assert s.post_event(gap, "lunch") is False
-    # Nothing reached the server, so the gap must be offered again.
-    assert len(list(s.get_new_afk_events_to_note(600, 300))) == 1
+    # The answer is queued, not lost, so the user is not asked for it again.
+    assert list(s.get_new_afk_events_to_note(600, 300)) == []
+    assert len(s.state.pending_events) == 1
+
+
+def test_queued_answer_is_stored_after_the_gap_ages_out():
+    c = make_client({"aw-watcher-afk_host": {}}, recent_gap_events())
+    s = AWAskAwayClient(c)
+    [gap] = list(s.get_new_afk_events_to_note(600, 300))
+    c.insert_event.side_effect = requests.ConnectionError("down")
+    assert s.post_event(gap, "lunch") is False
+    # The server returns, but by now the gap has aged out of the prompt window
+    # (empty AFK events -> nothing new to ask about).
+    c.insert_event.side_effect = None
+    c.get_events.side_effect = lambda *_, **__: []
+    assert list(s.get_new_afk_events_to_note(600, 300)) == []
+    # The answer typed during the outage must still land on the server.
+    assert c.insert_event.call_args.args[1].data[core.DATA_KEY] == "lunch"
+    assert s.state.pending_events == []
 
 
 def test_successful_insert_is_marked_seen():

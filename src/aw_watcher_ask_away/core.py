@@ -89,15 +89,30 @@ class AWAskAwayClient:
         return self.client.get_buckets()
 
     def post_event(self, event: aw_core.Event, message: str) -> bool:
-        """Store the answer on the server. Returns False (and forgets it locally) if the insert fails."""
-        self.state.add_event(event, message)
-        try:
-            self.client.insert_event(self.bucket_id, event)
-        except RequestException:
-            logger.exception("Failed to save the event; the absence will be asked about again.")
-            self.state.recent_events.remove(event)
-            return False
-        return True
+        """Store the answer on the server, retrying later if the insert fails.
+
+        A failed insert means aw-server is unreachable, so the answer is queued
+        and retried by `flush_pending` instead of being dropped. Returns False
+        while the answer is still unsaved.
+        """
+        self.state.queue_event(event, message)
+        self.flush_pending()
+        return not any(e is event for e in self.state.pending_events)
+
+    def flush_pending(self) -> None:
+        """Store answers queued while aw-server was unreachable.
+
+        Called on every poll so a queued answer lands as soon as the server
+        returns, even if its gap has aged out of the prompt window.
+        """
+        for event in list(self.state.pending_events):
+            try:
+                self.client.insert_event(self.bucket_id, event)
+            except RequestException:
+                logger.exception("Failed to save the event; will retry on the next poll.")
+                return
+            self.state.pending_events.remove(event)
+            self.state.recent_events.append(event)
 
     def get_new_afk_events_to_note(self, seconds: float, durration_thresh: float):
         """Check whether we recently finished a large AFK event.
@@ -109,6 +124,7 @@ class AWAskAwayClient:
         durration_thresh : float
             The number of seconds you need to be away before reporting on it.
         """
+        self.flush_pending()
         try:
             events = self.client.get_events(self.afk_bucket_id, limit=10)
             if not events or is_afk(events[0]):  # Currently AFK, wait to bring up the prompt.
@@ -128,6 +144,12 @@ class AWAskAwayState:
 
         Sorted from earliest to most recent."""
 
+        self.pending_events: list[aw_core.Event] = []
+        """Answers typed by the user that have not reached aw-server yet.
+
+        Retried by `AWAskAwayClient.flush_pending` so an outage does not lose
+        them, and checked by `has_event` so the same gap is not asked twice."""
+
     def has_event(self, new: aw_core.Event, overlap_thresh: float = 0.95) -> bool:
         """Check whether we have already posted an event that overlaps with the new event.
 
@@ -144,7 +166,7 @@ class AWAskAwayState:
         This duplication + offset combination was causing us to double ask the user for input.
         Using overlaps with a percentage is more robust against this kind of thing.
         """  # noqa: E501
-        for recent in self.recent_events:
+        for recent in [*self.pending_events, *self.recent_events]:
             overlap_start = max(recent.timestamp, new.timestamp)
             overlap_end = min(recent.timestamp + recent.duration, new.timestamp + new.duration)
             overlap = overlap_end - overlap_start
@@ -152,12 +174,13 @@ class AWAskAwayState:
                 return True
         return False
 
-    def add_event(self, event: aw_core.Event, message: str):
+    def queue_event(self, event: aw_core.Event, message: str):
+        """Attach the answer and hold the event until it is stored on the server."""
         assert not self.has_event(event)  # noqa: S101
         event.data[DATA_KEY] = message
         event["id"] = None  # Wipe the ID so we don't edit the AFK event.
-        logger.debug(f"Posting event: {event}")
-        self.recent_events.append(event)
+        logger.debug(f"Queueing event: {event}")
+        self.pending_events.append(event)
 
     def get_unseen_afk_events(self, events: list[aw_core.Event], recency_thresh: float, durration_thresh: float):
         """Check whether we recently finished a large AFK event.
