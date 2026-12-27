@@ -1,12 +1,13 @@
 # AW Watcher Ask Away
 
-> **Adopted into the ActivityWatch organization (2026-09-08).**
-> This watcher was created and developed by [Jeremiah England](https://github.com/Jeremiah-England)
-> at [Jeremiah-England/aw-watcher-ask-away](https://github.com/Jeremiah-England/aw-watcher-ask-away)
-> and published to [PyPI](https://pypi.org/project/aw-watcher-ask-away/) (v0.0.6).
-> The full commit history is preserved here. It is being extended as **`aw-watcher-checkin`**
-> — boundary-triggered check-ins (return from AFK, sustained context switch, long block)
-> with short rating prompts — while keeping its AFK-return core and event shape.
+> **This repository is not developed any further.** Use
+> [aw-watcher-afk-prompt](https://github.com/tobixen/aw-watcher-afk-prompt) by tobixen instead
+> ([on PyPI](https://pypi.org/project/aw-watcher-afk-prompt/)): it asks what you were doing when you
+> come back to your computer, and it is actively developed.
+>
+> Both come from [aw-watcher-ask-away](https://github.com/Jeremiah-England/aw-watcher-ask-away),
+> created by [Jeremiah England](https://github.com/Jeremiah-England). The code here was adopted from
+> it in September 2026, with its full history, and was never published as a package of its own.
 > See *Origin and attribution* at the bottom. Thank you, Jeremiah.
 
 
